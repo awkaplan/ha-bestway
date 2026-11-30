@@ -32,6 +32,10 @@ Qquirks (all confirmed on live hardware, EU + US):
 6. Responses are {"code": "200", "message": ..., "data": ..., "error": bool}
    with code as a STRING. code "505" (message in Chinese) means "not logged
    in" -> re-authenticate and retry once.
+7. Not every device speaks the V02 vocabulary (water_temperature,
+   heater_state, ...). Some pumps serve, and only honour, the V01 datapoints
+   (Tnow, heat, ...). Because unknown fields are silently discarded, writes
+   must use the vocabulary the device's own shadow is keyed by.
 """
 
 from __future__ import annotations
@@ -46,11 +50,12 @@ from typing import Any
 
 from aiohttp import ClientSession
 
+from ..bestway.model import HydrojetFilter, HydrojetHeat
 from ..const import Backend
 from ..model import BestwayApiResults, BestwayDevice, BubblesLevel, RawSnapshot
 from ..raw_state import RawStateApi
 from ..redact import redact, redact_text
-from ..translation import v01_attrs_from_shadow
+from ..translation import bubbles_map_for, is_v01_shadow, v01_attrs_from_shadow
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -62,6 +67,16 @@ SMARTSPA_ENDPOINTS = {
     "EU": "https://smart-spa-eu-app.bestwaycorp.com",
     "US": "https://smart-spa-us-app.bestwaycorp.com",
     "CN": "https://smart-spa-cn-app.bestwaycorp.com",
+}
+
+# V02 field -> (V01 datapoint, value meaning "on"). None passes the value through.
+_V01_WRITES: dict[str, tuple[str, int | None]] = {
+    "power_state": ("power", 1),
+    "filter_state": ("filter", int(HydrojetFilter.ON)),
+    "heater_state": ("heat", int(HydrojetHeat.ON)),
+    "wave_state": ("wave", 100),
+    "hydrojet_state": ("jet", 1),
+    "temperature_setting": ("Tset", None),
 }
 
 TIMEOUT = 20  # the gateway can be slow; 10s caused spurious failures upstream
@@ -113,6 +128,10 @@ class SmartSpaApi(RawStateApi):
 
         # device_id -> (productKey, mac) for URL building
         self._routing: dict[str, tuple[str, str]] = {}
+
+        # Devices whose shadow is keyed by V01 datapoints. Recorded from the raw
+        # shadow: the normalized attrs use V01 names for every device.
+        self._v01_devices: set[str] = set()
 
     # ------------------------------------------------------------------ auth
 
@@ -356,7 +375,12 @@ class SmartSpaApi(RawStateApi):
 
                 _LOGGER.debug("SmartSpa shadow for %s: %s", device_id, shadow)
 
-                # Same shadow vocabulary as the AWS IoT backend serves.
+                if shadow:
+                    if is_v01_shadow(shadow):
+                        self._v01_devices.add(device_id)
+                    else:
+                        self._v01_devices.discard(device_id)
+
                 mapped = v01_attrs_from_shadow(shadow)
 
                 # Read-back quirk: this gateway reads wave_state back as
@@ -432,6 +456,17 @@ class SmartSpaApi(RawStateApi):
             return 1 if numeric else 0
         return numeric
 
+    @staticmethod
+    def _to_v01_datapoints(datapoints: dict[str, int]) -> dict[str, int]:
+        """Re-key V02 writes for a device that speaks V01."""
+        result: dict[str, int] = {}
+        for key, value in datapoints.items():
+            v01_key, on_value = _V01_WRITES.get(key, (key, None))
+            if on_value is not None:
+                value = on_value if value else 0
+            result[v01_key] = value
+        return result
+
     async def set_device_state(
         self, device_id: str, state_updates: dict[str, Any]
     ) -> bool:
@@ -445,6 +480,8 @@ class SmartSpaApi(RawStateApi):
             key: self._to_write_value(key, value)
             for key, value in state_updates.items()
         }
+        if device_id in self._v01_devices:
+            datapoints = self._to_v01_datapoints(datapoints)
         if not datapoints:
             return False
 
@@ -505,9 +542,15 @@ class SmartSpaApi(RawStateApi):
     async def set_bubbles(self, device_id: str, bubbles: BubblesLevel) -> None:
         """Set bubbles from a BubblesLevel.
 
-        Bubbles are binary on this gateway (three-way is lost): any non-OFF
-        level becomes on.
+        V02 bubbles are binary on this gateway (three-way is lost): any non-OFF
+        level becomes on. V01 devices take an absolute level instead.
         """
+        device = self.devices.get(device_id)
+        if device is not None and device_id in self._v01_devices:
+            level = bubbles_map_for(device.device_type).to_api_value(bubbles)
+            await self.set_device_state(device_id, {"wave": level})
+            return
+
         await self.set_device_state(
             device_id, {"wave_state": bubbles != BubblesLevel.OFF}
         )

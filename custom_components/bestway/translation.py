@@ -39,6 +39,11 @@ from .model import (
 _SYSTEM_ERR_RE = re.compile(r"system_err\d+")
 _E_CODE_RE = re.compile(r"E\d{2}")
 
+# Datapoints a shadow may already carry under their V01 names.
+_V01_SHADOW_KEYS = frozenset(
+    {"power", "heat", "wave", "filter", "jet", "locked", "Tnow", "Tset", "Tunit"}
+)
+
 _HYDROJET_BUBBLES_TYPES = frozenset(
     {
         BestwayDeviceType.HYDROJET_SPA,
@@ -80,12 +85,23 @@ def _as_bool(value: Any) -> bool | None:
     return bool(value)
 
 
+def is_v01_shadow(shadow: dict[str, Any]) -> bool:
+    """True if a complete device shadow is keyed by V01 datapoint names.
+
+    Some pumps keep speaking the V01 vocabulary after being moved to the
+    SmartSpa gateway. Only meaningful for a full shadow: a partial delta may
+    not include the temperatures this looks for.
+    """
+    return "Tnow" in shadow or "Tset" in shadow
+
+
 def v01_attrs_from_shadow(shadow: dict[str, Any]) -> dict[str, Any]:
     """Map a V02 device shadow onto the V01 vocabulary `status_from_attrs` parses.
 
     AWS IoT and SmartSpa serve the same shadow document over different
     transports, so both pivot through here and a single parser
-    (`_from_v01_vocab`) covers all three backends.
+    (`_from_v01_vocab`) covers all three backends. Datapoints the device
+    already reports under V01 names are kept as they are.
 
     Only keys actually present in `shadow` are emitted. That matters for
     partial WebSocket deltas, which are merged over the backend's cached
@@ -97,7 +113,11 @@ def v01_attrs_from_shadow(shadow: dict[str, Any]) -> dict[str, Any]:
     error_code = shadow.get("error_code")
     power_state = shadow.get("power_state")
 
-    normalized = {}
+    normalized = {
+        key: value
+        for key, value in shadow.items()
+        if key in _V01_SHADOW_KEYS or _E_CODE_RE.fullmatch(key)
+    }
 
     # Version fields (diagnostic)
     if "wifivertion" in shadow:

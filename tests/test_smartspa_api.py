@@ -15,7 +15,12 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from custom_components.bestway.const import Backend
-from custom_components.bestway.model import BestwayDevice, BubblesLevel, HeaterState
+from custom_components.bestway.model import (
+    BestwayDevice,
+    BubblesLevel,
+    HeaterState,
+    TemperatureUnit,
+)
 from custom_components.bestway.smartspa.api import (
     SMARTSPA_APP_ID,
     SmartSpaApi,
@@ -503,3 +508,110 @@ def test_write_value_returns_int():
     assert SmartSpaApi._to_write_value("temperature_setting", 39) == 39
     for value in (True, 2, 100, 0):
         assert isinstance(SmartSpaApi._to_write_value("filter_state", value), int)
+
+
+# --------------------------------------------------------------- V01 shadows
+
+
+V01_SHADOW = {
+    "power": 1,
+    "heat": 3,
+    "wave": 0,
+    "filter": 2,
+    "jet": 0,
+    "Tnow": 93,
+    "Tset": 104,
+    "Tunit": 0,
+    "E01": 0,
+    "E02": 1,
+    "E32": 0,
+    "bit2": 1,
+    "word7": 33,
+    "option1": 59940,
+    "ver": 1175,
+    "status_time": 1796053722541,
+}
+
+
+@pytest.fixture
+async def v01_api(api):
+    """An api whose one device has been polled and speaks V01."""
+    api.devices["6879c4d585ab"] = _device("6879c4d585ab", "pk", "ULTRAFIT_AIRJET")
+    api._request = AsyncMock(return_value={"code": "200", "data": dict(V01_SHADOW)})
+    await api.fetch_data()
+    api._request = AsyncMock(return_value={"code": "200", "data": True})
+    return api
+
+
+def _sent(api):
+    return [json.loads(call[0][2]["data"]) for call in api._request.call_args_list]
+
+
+async def test_fetch_data_v01_shadow(api):
+    """A shadow keyed by V01 datapoints populates the typed status."""
+    api.devices["6879c4d585ab"] = _device("6879c4d585ab", "pk", "ULTRAFIT_AIRJET")
+    api._request = AsyncMock(return_value={"code": "200", "data": dict(V01_SHADOW)})
+
+    status = (await api.fetch_data()).devices["6879c4d585ab"]
+
+    assert status.power is True
+    assert status.filtering is True
+    assert status.heater is HeaterState.HEATING
+    assert status.bubbles is BubblesLevel.OFF
+    assert status.current_temperature == 93
+    assert status.target_temperature == 104
+    assert status.temperature_unit is TemperatureUnit.FAHRENHEIT
+    assert status.errors == ["E02"]
+    assert "word7" not in status.attrs
+
+
+@pytest.mark.parametrize(
+    ("setter", "value", "expected"),
+    [
+        ("set_power", True, {"power": 1}),
+        ("set_power", False, {"power": 0}),
+        ("set_filter", True, {"filter": 2}),
+        ("set_filter", False, {"filter": 0}),
+        ("set_heat", True, {"heat": 3}),
+        ("set_heat", False, {"heat": 0}),
+        ("set_jets", True, {"jet": 1}),
+        ("set_target_temperature", 100, {"Tset": 100}),
+        ("set_bubbles", BubblesLevel.OFF, {"wave": 0}),
+        ("set_bubbles", BubblesLevel.MEDIUM, {"wave": 50}),
+        ("set_bubbles", BubblesLevel.MAX, {"wave": 100}),
+    ],
+)
+async def test_v01_device_writes(v01_api, setter, value, expected):
+    """Writes use the device's own vocabulary; others are silently ignored."""
+    await getattr(v01_api, setter)("6879c4d585ab", value)
+
+    assert _sent(v01_api) == [expected]
+
+
+async def test_v01_vocabulary_survives_empty_shadow(v01_api):
+    """An empty poll says nothing about the vocabulary a device speaks."""
+    v01_api._request = AsyncMock(return_value={"code": "200", "data": {}})
+    await v01_api.fetch_data()
+    v01_api._request = AsyncMock(return_value={"code": "200", "data": True})
+
+    await v01_api.set_heat("6879c4d585ab", True)
+
+    assert _sent(v01_api) == [{"heat": 3}]
+
+
+async def test_v02_device_writes_unchanged_after_poll(api):
+    """Normalizing a V02 shadow to V01 names must not change how it is written."""
+    api.devices["6879c4d585ab"] = _device("6879c4d585ab", "FTEW0E", "ULTRAFIT_AIRJET")
+    api._request = AsyncMock(
+        return_value={
+            "code": "200",
+            "data": {"water_temperature": 33, "temperature_setting": 39},
+        }
+    )
+    await api.fetch_data()
+    api._request = AsyncMock(return_value={"code": "200", "data": True})
+
+    await api.set_heat("6879c4d585ab", True)
+    await api.set_bubbles("6879c4d585ab", BubblesLevel.MEDIUM)
+
+    assert _sent(api) == [{"heater_state": 1}, {"wave_state": 1}]
