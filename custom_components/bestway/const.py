@@ -24,6 +24,11 @@ class Backend(StrEnum):
 
 CONF_BACKEND = "backend"
 
+# SmartSpa product keys of pumps known to speak the V01 datapoint vocabulary.
+SMARTSPA_V01_PRODUCT_KEYS = frozenset(
+    {"d3ac9226d983470284b5d133cf4fd6b4"}  # Airjet_V01
+)
+
 CONF_VISITOR_ID = "visitor_id"
 CONF_TOKEN = "token"
 CONF_LOCATION = "location"  # sent to the AWS IoT auth endpoint, e.g. "GB"
@@ -55,3 +60,5 @@ class Icon(str, Enum):
     POWER = "mdi:power"
     PROTOCOL = "mdi:protocol"
     SOFTWARE = "mdi:application-braces"
+    TEMPERATURE_HIGH = "mdi:thermometer-chevron-up"
+    TEMPERATURE_LOW = "mdi:thermometer-chevron-down"

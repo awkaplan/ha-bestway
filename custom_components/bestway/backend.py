@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Protocol, runtime_checkable
 
-from .model import BestwayApiResults, BestwayDevice, BubblesLevel
+from .model import BestwayApiResults, BestwayDevice, BubblesLevel, TemperatureLimit
 
 
 @runtime_checkable
@@ -46,3 +46,6 @@ class BackendApi(Protocol):
     ) -> None: ...
     async def set_bubbles(self, device_id: str, bubbles: BubblesLevel) -> None: ...
     async def set_pool_timer(self, device_id: str, hours: int) -> None: ...
+    async def set_temperature_limit(
+        self, device_id: str, limit: TemperatureLimit, celsius: int
+    ) -> None: ...

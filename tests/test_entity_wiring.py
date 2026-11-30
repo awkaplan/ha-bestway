@@ -11,7 +11,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from homeassistant.components.climate.const import ATTR_HVAC_MODE, HVACAction, HVACMode
+from homeassistant.components.number import async_set_value
 from homeassistant.const import ATTR_TEMPERATURE
+from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
 from custom_components.bestway.climate import SpaThermostat
 from custom_components.bestway.model import (
@@ -19,8 +23,15 @@ from custom_components.bestway.model import (
     BestwayDevice,
     BubblesLevel,
     DeviceStatus,
+    TemperatureLimit,
+    TemperatureUnit,
 )
-from custom_components.bestway.number import _POOL_FILTER_TIME, PoolFilterTimeNumber
+from custom_components.bestway.number import (
+    _POOL_FILTER_TIME,
+    _TEMPERATURE_LIMITS,
+    PoolFilterTimeNumber,
+    TemperatureLimitNumber,
+)
 from custom_components.bestway.select import ThreeWaySpaBubblesSelect
 from custom_components.bestway.switch import (
     _SPA_BUBBLES_SWITCH,
@@ -66,6 +77,7 @@ def _make_coordinator(device: BestwayDevice, status: DeviceStatus) -> MagicMock:
         "set_bubbles",
         "set_target_temperature",
         "set_pool_timer",
+        "set_temperature_limit",
     ):
         setattr(coordinator.api, method, AsyncMock())
     coordinator.data = BestwayApiResults(devices={"test_device": status})
@@ -265,3 +277,68 @@ async def test_climate_optimistic_heat_renders_immediately_for_every_device_type
 
     assert thermostat.hvac_mode == HVACMode.HEAT
     assert thermostat.hvac_action == HVACAction.HEATING
+
+
+def _max_target_number(hass: HomeAssistant, status: DeviceStatus):
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    coordinator = _make_coordinator(_make_device(), status)
+    description = next(
+        d for d in _TEMPERATURE_LIMITS if d.limit is TemperatureLimit.TARGET_MAX
+    )
+    entity = TemperatureLimitNumber(
+        coordinator, MagicMock(), "test_device", description
+    )
+    entity.hass = hass
+    entity.entity_id = "number.max"
+    entity.async_write_ha_state = MagicMock()  # type: ignore[method-assign,misc]
+    return entity, coordinator
+
+
+async def _set(hass: HomeAssistant, entity, value: float) -> None:
+    await async_set_value(
+        entity, ServiceCall(hass, "number", "set_value", {"value": value})
+    )
+
+
+@pytest.mark.parametrize(("fahrenheit", "celsius"), [(106, 41), (104, 40), (102, 39)])
+async def test_temperature_limit_number_in_fahrenheit(hass, fahrenheit, celsius):
+    """Fahrenheit input reaches the spa as whole degrees Celsius."""
+    entity, coordinator = _max_target_number(hass, _make_status())
+
+    await _set(hass, entity, fahrenheit)
+
+    coordinator.api.set_temperature_limit.assert_awaited_once_with(
+        "test_device", TemperatureLimit.TARGET_MAX, celsius
+    )
+
+
+async def test_temperature_limit_number_rejects_above_ceiling(hass):
+    """107 F is refused before it reaches the API."""
+    entity, coordinator = _max_target_number(hass, _make_status())
+
+    with pytest.raises(ServiceValidationError):
+        await _set(hass, entity, 107)
+
+    coordinator.api.set_temperature_limit.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("limits", "expected"),
+    [
+        ({}, (68, 104)),
+        ({TemperatureLimit.TARGET_MIN: 15, TemperatureLimit.TARGET_MAX: 38}, (59, 100)),
+        ({TemperatureLimit.TARGET_MIN: 20, TemperatureLimit.TARGET_MAX: 41}, (68, 106)),
+        ({TemperatureLimit.TARGET_MIN: 20, TemperatureLimit.TARGET_MAX: 60}, (68, 106)),
+    ],
+)
+async def test_thermostat_follows_target_range(limits, expected):
+    """The thermostat offers what the spa accepts, up to the ceiling."""
+    status = DeviceStatus(
+        timestamp=1000,
+        temperature_unit=TemperatureUnit.FAHRENHEIT,
+        temperature_limits=limits,
+    )
+    coordinator = _make_coordinator(_make_device(), status)
+    thermostat = SpaThermostat(coordinator, MagicMock(), "test_device")
+
+    assert (thermostat.min_temp, thermostat.max_temp) == expected

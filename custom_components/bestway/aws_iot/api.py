@@ -21,7 +21,13 @@ from typing import Any
 from aiohttp import ClientError, ClientSession
 
 from ..const import Backend
-from ..model import BestwayApiResults, BestwayDevice, BubblesLevel, RawSnapshot
+from ..model import (
+    BestwayApiResults,
+    BestwayDevice,
+    BubblesLevel,
+    RawSnapshot,
+    TemperatureLimit,
+)
 from ..raw_state import RawStateApi
 from ..redact import redact, redact_text
 from ..translation import v01_attrs_from_shadow
@@ -698,3 +704,9 @@ class AwsIotApi(RawStateApi):
     async def set_pool_timer(self, device_id: str, hours: int) -> None:
         """Not supported on V02 devices."""
         raise NotImplementedError("Pool filter not supported on V02 devices")
+
+    async def set_temperature_limit(
+        self, device_id: str, limit: TemperatureLimit, celsius: int
+    ) -> None:
+        """Not supported on V02 devices."""
+        raise NotImplementedError("Temperature limits not supported on V02 devices")

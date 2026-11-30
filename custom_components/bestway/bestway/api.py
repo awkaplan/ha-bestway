@@ -15,6 +15,7 @@ from ..model import (
     BestwayDeviceType,
     BubblesLevel,
     RawSnapshot,
+    TemperatureLimit,
 )
 from ..raw_state import RawStateApi
 from ..redact import redact
@@ -404,6 +405,12 @@ class BestwayApi(RawStateApi):
         await self._do_control_post(device_id, time=hours)
         cached_state.timestamp = int(time())
         cached_state.attrs["time"] = hours
+
+    async def set_temperature_limit(
+        self, device_id: str, limit: TemperatureLimit, celsius: int
+    ) -> None:
+        """Not supported on this backend."""
+        raise NotImplementedError("Temperature limits not supported on this backend")
 
     async def _do_get(self, url: str) -> dict[str, Any]:
         """Make an API call to the specified URL, returning the response as a JSON object."""

@@ -45,17 +45,29 @@ import base64
 import hashlib
 import json
 import logging
-from time import time
+from time import monotonic, time
 from typing import Any
 
 from aiohttp import ClientSession
 
 from ..bestway.model import HydrojetFilter, HydrojetHeat
 from ..const import Backend
-from ..model import BestwayApiResults, BestwayDevice, BubblesLevel, RawSnapshot
+from ..model import (
+    TEMPERATURE_LIMIT_BOUNDS,
+    BestwayApiResults,
+    BestwayDevice,
+    BubblesLevel,
+    RawSnapshot,
+    TemperatureLimit,
+)
 from ..raw_state import RawStateApi
 from ..redact import redact, redact_text
-from ..translation import bubbles_map_for, is_v01_shadow, v01_attrs_from_shadow
+from ..translation import (
+    TEMPERATURE_LIMIT_DATAPOINTS,
+    bubbles_map_for,
+    is_v01_shadow,
+    v01_attrs_from_shadow,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -78,6 +90,9 @@ _V01_WRITES: dict[str, tuple[str, int | None]] = {
     "hydrojet_state": ("jet", 1),
     "temperature_setting": ("Tset", None),
 }
+
+# How long a limit write is trusted over the shadow, which lags it by 5-10 s.
+_LIMIT_SETTLE_S = 30.0
 
 TIMEOUT = 20  # the gateway can be slow; 10s caused spurious failures upstream
 
@@ -132,6 +147,10 @@ class SmartSpaApi(RawStateApi):
         # Devices whose shadow is keyed by V01 datapoints. Recorded from the raw
         # shadow: the normalized attrs use V01 names for every device.
         self._v01_devices: set[str] = set()
+
+        # (device_id, datapoint) -> (packed limits written, monotonic time)
+        self._written_limits: dict[tuple[str, str], tuple[int, float]] = {}
+        self._limit_lock = asyncio.Lock()
 
     # ------------------------------------------------------------------ auth
 
@@ -554,6 +573,55 @@ class SmartSpaApi(RawStateApi):
         await self.set_device_state(
             device_id, {"wave_state": bubbles != BubblesLevel.OFF}
         )
+
+    async def set_temperature_limit(
+        self, device_id: str, limit: TemperatureLimit, celsius: int
+    ) -> None:
+        """Set one bound of a spa's display or target temperature range.
+
+        Both bounds of a range share a datapoint, so the other one has to be
+        written back unchanged. Raises ValueError for a range the spa should
+        not be given.
+        """
+        lowest, highest = TEMPERATURE_LIMIT_BOUNDS[limit]
+        if not lowest <= celsius <= highest:
+            raise ValueError(f"must be between {lowest} and {highest} °C")
+        if device_id not in self._v01_devices:
+            raise NotImplementedError("Temperature limits need a V01 device")
+
+        datapoint, (high, _) = next(
+            item for item in TEMPERATURE_LIMIT_DATAPOINTS.items() if limit in item[1]
+        )
+
+        async with self._limit_lock:
+            packed = self._current_limits(device_id, datapoint)
+            if packed is None:
+                raise ValueError("the current range is unknown")
+            maximum, minimum = divmod(packed, 256)
+            if limit is high:
+                maximum = celsius
+            else:
+                minimum = celsius
+            if minimum >= maximum:
+                raise ValueError(
+                    f"minimum ({minimum} °C) must be below maximum ({maximum} °C)"
+                )
+            # The bound being preserved may itself be out of range.
+            maximum = min(maximum, TEMPERATURE_LIMIT_BOUNDS[high][1])
+
+            packed = maximum * 256 + minimum
+            if not await self.set_device_state(device_id, {datapoint: packed}):
+                raise SmartSpaException("The spa did not accept the new range")
+            self._written_limits[(device_id, datapoint)] = (packed, monotonic())
+
+    def _current_limits(self, device_id: str, datapoint: str) -> int | None:
+        """The packed limits to build a write on."""
+        written = self._written_limits.get((device_id, datapoint))
+        if written is not None and monotonic() - written[1] < _LIMIT_SETTLE_S:
+            return written[0]
+        snapshot = self._raw_state.get(device_id)
+        value = snapshot.attrs.get(datapoint) if snapshot is not None else None
+        return value if isinstance(value, int) else None
 
     async def set_pool_timer(self, device_id: str, hours: int) -> None:
         """Set pool filter timer (untested on this backend)."""

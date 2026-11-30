@@ -88,6 +88,26 @@ class BubblesLevel(Enum):
     MAX = auto()
 
 
+class TemperatureLimit(Enum):
+    """A configurable bound on the temperatures a spa shows or accepts."""
+
+    DISPLAY_MIN = auto()
+    DISPLAY_MAX = auto()
+    TARGET_MIN = auto()
+    TARGET_MAX = auto()
+
+
+# Values (in Celsius) each limit may be set to. The target ceiling is one
+# degree above the factory one (106 F once rounded): hotter water is a danger to
+# whoever is in it, and the wire format would take anything up to 255.
+TEMPERATURE_LIMIT_BOUNDS: dict[TemperatureLimit, tuple[int, int]] = {
+    TemperatureLimit.DISPLAY_MIN: (0, 20),
+    TemperatureLimit.DISPLAY_MAX: (40, 60),
+    TemperatureLimit.TARGET_MIN: (4, 40),
+    TemperatureLimit.TARGET_MAX: (5, 41),
+}
+
+
 @dataclass
 class BestwayDevice:
     """A device under a user's account."""
@@ -160,6 +180,8 @@ class DeviceStatus:
     wifi_version: str | int | None = None
     trd_version: str | int | None = None
     ota_status: str | int | None = None
+    # Always Celsius, whatever unit the spa displays.
+    temperature_limits: dict[TemperatureLimit, int] = field(default_factory=dict)
 
 
 @dataclass

@@ -187,3 +187,21 @@ def test_bubbles_mode_dependent_only_true_for_v02_types() -> None:
         BestwayDeviceType.UNKNOWN,
     ):
         assert not bubbles_mode_dependent(_device(device_type))
+
+
+@pytest.mark.parametrize(
+    ("backend", "product_id", "expected"),
+    [
+        (Backend.SMARTSPA, "d3ac9226d983470284b5d133cf4fd6b4", True),
+        (Backend.SMARTSPA, "FTEW0E", False),
+        (Backend.AWS_IOT, "d3ac9226d983470284b5d133cf4fd6b4", False),
+    ],
+)
+def test_temperature_limits_need_a_v01_pump_on_smartspa(
+    backend: Backend, product_id: str, expected: bool
+) -> None:
+    """Only pumps known to carry the datapoint get the limit numbers."""
+    device = _device(BestwayDeviceType.ULTRAFIT_AIRJET_V02, backend)
+    device.product_id = product_id
+
+    assert features_for(device, {}).temperature_limits is expected

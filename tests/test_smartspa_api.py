@@ -19,6 +19,7 @@ from custom_components.bestway.model import (
     BestwayDevice,
     BubblesLevel,
     HeaterState,
+    TemperatureLimit,
     TemperatureUnit,
 )
 from custom_components.bestway.smartspa.api import (
@@ -522,6 +523,8 @@ V01_SHADOW = {
     "Tnow": 93,
     "Tset": 104,
     "Tunit": 0,
+    "option6": 0x2804,
+    "option7": 0x2814,
     "E01": 0,
     "E02": 1,
     "E32": 0,
@@ -615,3 +618,96 @@ async def test_v02_device_writes_unchanged_after_poll(api):
     await api.set_bubbles("6879c4d585ab", BubblesLevel.MEDIUM)
 
     assert _sent(api) == [{"heater_state": 1}, {"wave_state": 1}]
+
+
+# --------------------------------------------------------- temperature limits
+
+
+async def test_v01_temperature_limits_read(api):
+    """Ranges unpack from the high (max) and low (min) bytes."""
+    api.devices["6879c4d585ab"] = _device("6879c4d585ab", "pk", "ULTRAFIT_AIRJET")
+    api._request = AsyncMock(return_value={"code": "200", "data": dict(V01_SHADOW)})
+
+    status = (await api.fetch_data()).devices["6879c4d585ab"]
+
+    assert status.temperature_limits == {
+        TemperatureLimit.DISPLAY_MAX: 40,
+        TemperatureLimit.DISPLAY_MIN: 4,
+        TemperatureLimit.TARGET_MAX: 40,
+        TemperatureLimit.TARGET_MIN: 20,
+    }
+
+
+@pytest.mark.parametrize(
+    ("limit", "celsius", "expected"),
+    [
+        (TemperatureLimit.TARGET_MAX, 38, {"option7": 38 * 256 + 20}),
+        (TemperatureLimit.TARGET_MAX, 41, {"option7": 41 * 256 + 20}),
+        (TemperatureLimit.TARGET_MIN, 10, {"option7": 40 * 256 + 10}),
+        (TemperatureLimit.DISPLAY_MAX, 45, {"option6": 45 * 256 + 4}),
+        (TemperatureLimit.DISPLAY_MIN, 0, {"option6": 40 * 256}),
+    ],
+)
+async def test_temperature_limit_write_keeps_other_bound(
+    v01_api, limit, celsius, expected
+):
+    """Both bounds share a datapoint, so the other must be written back."""
+    await v01_api.set_temperature_limit("6879c4d585ab", limit, celsius)
+
+    assert _sent(v01_api) == [expected]
+
+
+async def test_temperature_limit_writes_survive_stale_poll(v01_api):
+    """A poll that predates a write must not undo it via the next write."""
+    device = "6879c4d585ab"
+    await v01_api.set_temperature_limit(device, TemperatureLimit.TARGET_MAX, 38)
+    v01_api._request = AsyncMock(return_value={"code": "200", "data": dict(V01_SHADOW)})
+    await v01_api.fetch_data()
+    v01_api._request = AsyncMock(return_value={"code": "200", "data": True})
+
+    await v01_api.set_temperature_limit(device, TemperatureLimit.TARGET_MIN, 15)
+
+    assert _sent(v01_api) == [{"option7": 38 * 256 + 15}]
+
+
+@pytest.mark.parametrize(
+    ("limit", "celsius"),
+    [
+        (TemperatureLimit.TARGET_MAX, 42),
+        (TemperatureLimit.TARGET_MAX, 20),  # not above the current minimum
+        (TemperatureLimit.TARGET_MIN, 3),
+        (TemperatureLimit.DISPLAY_MAX, 39),
+        (TemperatureLimit.DISPLAY_MIN, 21),
+    ],
+)
+async def test_temperature_limit_rejects_unsafe_range(v01_api, limit, celsius):
+    """Nothing is sent for a range the spa should not be given."""
+    with pytest.raises(ValueError):
+        await v01_api.set_temperature_limit("6879c4d585ab", limit, celsius)
+
+    v01_api._request.assert_not_awaited()
+
+
+async def test_temperature_limit_preserved_maximum_is_capped(v01_api):
+    """Changing the minimum never re-sends a maximum above the safe ceiling."""
+    v01_api._raw_state["6879c4d585ab"].attrs["option7"] = 45 * 256 + 20
+
+    await v01_api.set_temperature_limit("6879c4d585ab", TemperatureLimit.TARGET_MIN, 25)
+
+    assert _sent(v01_api) == [{"option7": 41 * 256 + 25}]
+
+
+async def test_temperature_limit_refused_write_raises(v01_api):
+    """A refused write must not look like a successful one."""
+    v01_api._request = AsyncMock(side_effect=SmartSpaException("boom"))
+
+    with pytest.raises(SmartSpaException):
+        await v01_api.set_temperature_limit(
+            "6879c4d585ab", TemperatureLimit.TARGET_MAX, 38
+        )
+
+
+async def test_temperature_limit_needs_v01_device(api):
+    """V02 devices do not have the datapoint."""
+    with pytest.raises(NotImplementedError):
+        await api.set_temperature_limit("6879c4d585ab", TemperatureLimit.TARGET_MAX, 38)

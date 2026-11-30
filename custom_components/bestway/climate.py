@@ -15,12 +15,15 @@ from .const import DOMAIN
 from .coordinator import BestwayUpdateCoordinator
 from .entity import BestwayEntity, OptimisticValue
 from .features import features_for
-from .model import HeaterState, TemperatureUnit
+from .model import (
+    TEMPERATURE_LIMIT_BOUNDS,
+    HeaterState,
+    TemperatureLimit,
+    TemperatureUnit,
+)
 
 _SPA_MIN_TEMP_C = 20
-_SPA_MIN_TEMP_F = 68
 _SPA_MAX_TEMP_C = 40
-_SPA_MAX_TEMP_F = 104
 _CLIMATE_FEATURES = (
     ClimateEntityFeature.TARGET_TEMPERATURE
     | ClimateEntityFeature.TURN_OFF
@@ -141,11 +144,7 @@ class SpaThermostat(BestwayEntity, ClimateEntity):
 
         As the Spa can be switched between temperature units, this needs to be dynamic.
         """
-        return (
-            _SPA_MIN_TEMP_C
-            if self.temperature_unit == UnitOfTemperature.CELSIUS
-            else _SPA_MIN_TEMP_F
-        )
+        return self._limit(TemperatureLimit.TARGET_MIN, _SPA_MIN_TEMP_C)
 
     @property
     def max_temp(self) -> float:
@@ -154,11 +153,19 @@ class SpaThermostat(BestwayEntity, ClimateEntity):
 
         As the Spa can be switched between temperature units, this needs to be dynamic.
         """
-        return (
-            _SPA_MAX_TEMP_C
-            if self.temperature_unit == UnitOfTemperature.CELSIUS
-            else _SPA_MAX_TEMP_F
+        return min(
+            self._limit(TemperatureLimit.TARGET_MAX, _SPA_MAX_TEMP_C),
+            self._in_spa_unit(TEMPERATURE_LIMIT_BOUNDS[TemperatureLimit.TARGET_MAX][1]),
         )
+
+    def _limit(self, limit: TemperatureLimit, default_c: int) -> float:
+        limits = self.status.temperature_limits if self.status else {}
+        return self._in_spa_unit(limits.get(limit, default_c))
+
+    def _in_spa_unit(self, celsius: int) -> float:
+        if self.temperature_unit == UnitOfTemperature.CELSIUS:
+            return celsius
+        return round(celsius * 9 / 5 + 32)
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         """Set new target hvac mode."""

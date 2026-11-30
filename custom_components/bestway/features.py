@@ -17,6 +17,7 @@ from .const import (
     BUBBLES_MODE_DEFAULT,
     BUBBLES_MODE_ONOFF,
     CONF_BUBBLES_MODE,
+    SMARTSPA_V01_PRODUCT_KEYS,
     Backend,
 )
 from .model import BestwayDevice, BestwayDeviceType
@@ -75,6 +76,7 @@ class DeviceFeatures:
     connectivity_sensor: bool
     errors_sensor: bool
     name_prefix: str
+    temperature_limits: bool
     version_sensors: VersionSensorSet
 
 
@@ -93,6 +95,7 @@ _NO_FEATURES = DeviceFeatures(
     connectivity_sensor=False,
     errors_sensor=False,
     name_prefix="Bestway",
+    temperature_limits=False,
     version_sensors=VersionSensorSet.SHADOW,  # overwritten by features_for()
 )
 
@@ -258,7 +261,19 @@ def features_for(device: BestwayDevice, options: Mapping[str, Any]) -> DeviceFea
         if mode == BUBBLES_MODE_ONOFF:
             bubbles = base.bubbles_onoff
 
-    return replace(base, bubbles=bubbles, version_sensors=version_sensors)
+    # A property of the pump's own vocabulary, which device_type doesn't capture:
+    # SmartSpa derives that from the product series alone.
+    temperature_limits = (
+        device.backend == Backend.SMARTSPA
+        and device.product_id in SMARTSPA_V01_PRODUCT_KEYS
+    )
+
+    return replace(
+        base,
+        bubbles=bubbles,
+        temperature_limits=temperature_limits,
+        version_sensors=version_sensors,
+    )
 
 
 def bubbles_mode_dependent(device: BestwayDevice) -> bool:

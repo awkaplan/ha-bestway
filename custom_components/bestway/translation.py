@@ -33,6 +33,7 @@ from .model import (
     BubblesLevel,
     DeviceStatus,
     HeaterState,
+    TemperatureLimit,
     TemperatureUnit,
 )
 
@@ -41,8 +42,26 @@ _E_CODE_RE = re.compile(r"E\d{2}")
 
 # Datapoints a shadow may already carry under their V01 names.
 _V01_SHADOW_KEYS = frozenset(
-    {"power", "heat", "wave", "filter", "jet", "locked", "Tnow", "Tset", "Tunit"}
+    {
+        "power",
+        "heat",
+        "wave",
+        "filter",
+        "jet",
+        "locked",
+        "Tnow",
+        "Tset",
+        "Tunit",
+        "option6",
+        "option7",
+    }
 )
+
+# V01 datapoint -> (limit in the high byte, limit in the low byte).
+TEMPERATURE_LIMIT_DATAPOINTS = {
+    "option6": (TemperatureLimit.DISPLAY_MAX, TemperatureLimit.DISPLAY_MIN),
+    "option7": (TemperatureLimit.TARGET_MAX, TemperatureLimit.TARGET_MIN),
+}
 
 _HYDROJET_BUBBLES_TYPES = frozenset(
     {
@@ -189,6 +208,20 @@ def status_from_attrs(
     return _from_v01_vocab(device_type, timestamp, attrs)
 
 
+def _temperature_limits(attrs: dict[str, Any]) -> dict[TemperatureLimit, int]:
+    limits: dict[TemperatureLimit, int] = {}
+    for datapoint, (high, low) in TEMPERATURE_LIMIT_DATAPOINTS.items():
+        packed = _as_int(attrs.get(datapoint))
+        if packed is None:
+            continue
+        maximum, minimum = divmod(packed, 256)
+        # An unset or nonsensical range is as good as no range at all.
+        if minimum < maximum:
+            limits[high] = maximum
+            limits[low] = minimum
+    return limits
+
+
 def _from_raw_airjet(timestamp: int, attrs: dict[str, Any]) -> DeviceStatus:
     heat_power = attrs.get("heat_power")
     heater: HeaterState | None = None
@@ -286,6 +319,7 @@ def _from_v01_vocab(
         wifi_version=attrs.get("wifi_version"),
         trd_version=attrs.get("trd_version"),
         ota_status=attrs.get("ota_status"),
+        temperature_limits=_temperature_limits(attrs),
     )
 
 
